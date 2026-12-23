@@ -282,6 +282,11 @@ describe('delegation ownership and terminal results', () => {
       })
       expect(decisions[0]).toMatchObject({ approved: true })
       expect(service.read(owner, task.message.id).reviewingApprovals).toBeUndefined()
+      expect(
+        messages
+          .listSessionDeliveries({ sessionId: owner })
+          .find((message) => message.delivery?.approvalReview?.approvalId === 'app-approve')?.delivery
+      ).toMatchObject({ status: 'failed', error: { code: 'APPROVAL_SETTLED' } })
 
       toolApprovalRegistry.register({
         approvalId: 'app-escalate',
@@ -301,6 +306,11 @@ describe('delegation ownership and terminal results', () => {
       ])
       expect(service.respond(owner, task.message.id, 'app-escalate', { approved: false, reason: 'No' })).toBe(true)
       expect(decisions[1]).toMatchObject({ approved: false, reason: 'No' })
+      expect(
+        messages
+          .listSessionDeliveries({ sessionId: owner })
+          .find((message) => message.delivery?.approvalReview?.approvalId === 'app-escalate')?.delivery
+      ).toMatchObject({ status: 'failed', error: { code: 'APPROVAL_SETTLED' } })
 
       toolApprovalRegistry.register({
         approvalId: 'app-settled-fallback',
@@ -658,5 +668,20 @@ describe('delegation ownership and terminal results', () => {
       content: 'Review'
     })
     await service.cancelOwnedBy([reverseTask.session.id])
+  })
+
+  it('keeps settling matching delegations when one cancellation fails', async () => {
+    const first = create()
+    const second = create()
+    const cancelSpy = vi.spyOn(service, 'cancel')
+    cancelSpy.mockRejectedValueOnce(new Error('origin session missing'))
+    cancelSpy.mockResolvedValueOnce(undefined)
+
+    await expect(service.cancelOwnedBy([owner])).resolves.toBeUndefined()
+
+    expect(cancelSpy).toHaveBeenCalledTimes(2)
+    expect(new Set(cancelSpy.mock.calls.map(([, requestId]) => requestId))).toEqual(
+      new Set([first.message.id, second.message.id])
+    )
   })
 })

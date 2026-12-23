@@ -187,7 +187,6 @@ function listAgents(ctx: AutonomyToolsContext): CallToolResult {
   const agents = agentService
     .listAgents()
     .agents.filter((agent) => {
-      if (agent.id === ctx.agentId) return false
       if (memberById) {
         if (!memberById.has(agent.id)) return false
         return agent.type !== 'local' || agent.localRuntime?.enabled

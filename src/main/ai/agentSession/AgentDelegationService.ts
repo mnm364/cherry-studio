@@ -69,6 +69,7 @@ interface ApprovalArbitrationState {
   turnRef: string
   toolName: string
   timer?: ReturnType<typeof setTimeout>
+  reviewDeliveryId?: string
 }
 
 interface CachedTerminalSummary {
@@ -126,6 +127,7 @@ export class AgentDelegationService extends BaseService {
   private clearApprovalState(approvalId: string): void {
     const state = this.approvalStates.get(approvalId)
     if (state?.timer) clearTimeout(state.timer)
+    if (state) this.retractApprovalReview(state)
     this.approvalStates.delete(approvalId)
   }
 
@@ -135,6 +137,41 @@ export class AgentDelegationService extends BaseService {
     if (state.timer) clearTimeout(state.timer)
     state.timer = undefined
     state.status = 'escalated'
+    this.retractApprovalReview(state)
+  }
+
+  /** Drop a still-queued approval-review turn once its approval has already been settled or escalated. */
+  private retractApprovalReview(state: ApprovalArbitrationState): void {
+    if (!state.reviewDeliveryId) return
+    try {
+      const updated = agentSessionMessageService.transitionSessionDelivery(
+        state.originSessionId,
+        state.reviewDeliveryId,
+        'failed',
+        {
+          expected: ['accepted'],
+          outcome: 'failed',
+          error: {
+            code: 'APPROVAL_SETTLED',
+            message: 'The subagent approval request was already settled'
+          }
+        }
+      )
+      if (updated) {
+        logger.info('Retracted settled subagent approval review', {
+          originSessionId: state.originSessionId,
+          requestId: state.requestId,
+          reviewDeliveryId: state.reviewDeliveryId
+        })
+      }
+    } catch (error) {
+      logger.warn('Failed to retract subagent approval review', {
+        originSessionId: state.originSessionId,
+        requestId: state.requestId,
+        reviewDeliveryId: state.reviewDeliveryId,
+        error
+      })
+    }
   }
 
   private handleApprovalRegistered(
@@ -167,7 +204,7 @@ export class AgentDelegationService extends BaseService {
     const originSessionId = req.delivery.sender.sessionId
     const subagentName = req.delivery.receiverSnapshot?.agentName || req.delivery.receiver.agentId
     const timer = setTimeout(() => this.escalateApproval(approvalId), APPROVAL_REVIEW_TIMEOUT_MS)
-    this.approvalStates.set(approvalId, {
+    const state: ApprovalArbitrationState = {
       status: 'reviewing',
       originSessionId,
       requestId: req.id,
@@ -175,10 +212,11 @@ export class AgentDelegationService extends BaseService {
       turnRef: req.delivery.turnRef,
       toolName,
       timer
-    })
+    }
+    this.approvalStates.set(approvalId, state)
 
     try {
-      application.get('AgentSessionDeliveryService').accept({
+      const review = application.get('AgentSessionDeliveryService').accept({
         delegation: true,
         senderAgentId: req.delivery.receiver.agentId,
         senderSessionId: sessionId,
@@ -201,6 +239,7 @@ export class AgentDelegationService extends BaseService {
           'Please review and call `delegation_respond_approval` with decision `"approve"`, `"deny"`, or `"ask_user"`.'
         ].join('\n')
       })
+      state.reviewDeliveryId = review.id
     } catch (error) {
       logger.warn('Failed to route subagent approval to main agent; escalating to user', {
         approvalId,
@@ -622,7 +661,16 @@ export class AgentDelegationService extends BaseService {
   ): Promise<void> {
     for (const message of agentSessionMessageService.listRecoverableSessionDeliveries()) {
       if (!isForwardDelegationRequest(message.delivery) || !predicate(message)) continue
-      await this.cancel(message.delivery!.sender.sessionId, message.id, reason)
+      try {
+        await this.cancel(message.delivery!.sender.sessionId, message.id, reason)
+      } catch (error) {
+        logger.warn('Failed to cancel matching delegation', {
+          originSessionId: message.delivery!.sender.sessionId,
+          requestId: message.id,
+          reason,
+          error
+        })
+      }
     }
   }
 }
