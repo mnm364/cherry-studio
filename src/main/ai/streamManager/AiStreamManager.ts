@@ -117,6 +117,13 @@ function withResolvedApprovals(message: CherryUIMessage, exec: StreamExecution):
   if (!exec.resolvedToolApprovals?.size) return message
   return {
     ...message,
+    ...(exec.approvalTiming &&
+      message.metadata?.stats?.runtimeTiming?.completedAt === undefined && {
+        metadata: {
+          ...message.metadata,
+          stats: { ...message.metadata?.stats, runtimeTiming: exec.approvalTiming }
+        }
+      }),
     parts: message.parts.map((part) => {
       if (!isToolUIPart(part) || !part.approval) return part
       const approved = exec.resolvedToolApprovals?.get(part.approval.id)
@@ -1123,6 +1130,7 @@ export class AiStreamManager extends BaseService {
     contextOwner?: ContextOwner
     replayProviderState?: boolean
     repairRejectedRequest?: boolean
+    allowCallerFallbacks?: boolean
     /** Explicit reasoning selection; 'none' disables thinking when the model's wire profile supports off. */
     reasoningEffort?: ReasoningEffortOption
     serviceTier?: ServiceTierSelection
@@ -1159,6 +1167,7 @@ export class AiStreamManager extends BaseService {
       contextOwner: input.contextOwner,
       replayProviderState: input.replayProviderState,
       repairRejectedRequest: input.repairRejectedRequest,
+      ...(input.allowCallerFallbacks ? { allowCallerFallbacks: true } : {}),
       reasoningEffort: input.reasoningEffort,
       serviceTier: input.serviceTier,
       fastMode: input.fastMode,
@@ -1441,6 +1450,8 @@ export class AiStreamManager extends BaseService {
       const pendingApprovals = exec.pendingApprovalToolCallIds
       if (!pendingApprovals?.delete(toolCallId)) continue
       exec.runtimeTiming.finishApproval({ toolCallId })
+      // Publish closed waits before completion so the live timer excludes approval time too.
+      exec.approvalTiming = exec.runtimeTiming.snapshot()
       ;(exec.resolvedToolApprovals ??= new Map()).set(approvalId, approved)
       changed = true
       if (approved) {
