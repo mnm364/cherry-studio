@@ -943,8 +943,11 @@ export class AiService extends BaseService {
     reportTransportFailure?: (error: unknown) => void
   ): Promise<AiStreamSource> {
     const agentRef: { current?: Agent } = {}
-    const promptProgressSink: PromptProgressSink = (data) =>
-      agentRef.current?.write({ type: 'data-prompt-progress', id: 'prompt-progress', data })
+    const supportsPromptProgressUi =
+      Boolean(request.messageId) && !request.utilityTask && request.contextOwner !== 'caller'
+    const promptProgressSink: PromptProgressSink | undefined = supportsPromptProgressUi
+      ? (data) => agentRef.current?.write({ type: 'data-prompt-progress', id: 'prompt-progress', data })
+      : undefined
     const repairUsagePlugins: { current?: AiPlugin[] } = {}
     const {
       sdkConfig,
