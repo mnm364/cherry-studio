@@ -310,7 +310,7 @@ type Terminal = {
   exited: Promise<{ exitCode?: number; signal?: string }>
 }
 
-const acquireOpenCode = desktopRuntimePool<{
+const acquireSharedAcp = desktopRuntimePool<{
   client: ReturnType<typeof connectAcpStdio>
   router: ReturnType<typeof sharedCallbacks>
 }>()
@@ -663,8 +663,9 @@ export class AcpConnection extends LocalConnection {
         })
       })
     const events = publishSkillCatalog ? { ...this.liveEvents, commands: publishSkillCatalog } : this.liveEvents
+    const sharing = this.preset?.processSharing
     const canShare =
-      this.config.presetId === 'opencode' &&
+      sharing !== undefined &&
       !this.headless &&
       !gateway &&
       !this.config.executableOverride &&
@@ -681,11 +682,11 @@ export class AcpConnection extends LocalConnection {
         permissionMode: () => this.hostPermissionMode
       })
     if (canShare) this.browserLease = await acquireBrowser()
-    const shared = canShare && !this.browserLease
+    const shared = canShare && (!this.browserLease || sharing !== 'without-mcp')
     let client: ReturnType<typeof connectAcpStdio>
     if (shared) {
       const { agentId, config, harness } = this
-      const lease = await acquireOpenCode({ agentId, cwd, launch }, async (retire) => {
+      const lease = await acquireSharedAcp({ agentId, presetId: config.presetId, cwd, launch }, async (retire) => {
         const process = new AcpProcess()
         const router = sharedCallbacks()
         const client = await process.open(
@@ -714,10 +715,10 @@ export class AcpConnection extends LocalConnection {
         this.isOwnedSession(id)
       )
       const exited = () => {
-        this.finish(new Error('OpenCode disconnected'))
+        this.finish(new Error('ACP disconnected'))
         this.dispose()
         unregister()
-        void lease.release().catch((error) => logger.warn('OpenCode shutdown failed', { error }))
+        void lease.release().catch((error) => logger.warn('ACP shutdown failed', { error }))
       }
       this.shutdownRuntime = async () => {
         client.signal.removeEventListener('abort', exited)
@@ -783,7 +784,10 @@ export class AcpConnection extends LocalConnection {
     this.localSessionInfo.images = this.promptCapabilities.image === true
     this.localSessionInfo.audio = this.promptCapabilities.audio === true
     if (!canShare && preset?.sessionMcp !== 'unsupported') this.browserLease = await acquireBrowser()
-    const mcpServers = this.buildBrowserMcpServers(response.agentCapabilities?.mcpCapabilities?.http === true)
+    const mcpServers = this.buildBrowserMcpServers(
+      response.agentCapabilities?.mcpCapabilities?.http === true,
+      shared && sharing === 'unique-session-mcp'
+    )
     const additionalDirectories = options?.additionalDirectories?.length
       ? [...options.additionalDirectories]
       : undefined
@@ -1404,13 +1408,17 @@ export class AcpConnection extends LocalConnection {
     }
   }
 
-  private buildBrowserMcpServers(supportsHttp: boolean): AcpMcpServer[] {
+  private buildBrowserMcpServers(supportsHttp: boolean, uniqueName: boolean): AcpMcpServer[] {
     if (!this.browserLease) return []
+    // AGY aliases duplicate server names within a process.
+    const name = uniqueName
+      ? `${LOCAL_AGENT_AUTOMATION_SERVER_NAME}_${randomUUID().replaceAll('-', '')}`
+      : LOCAL_AGENT_AUTOMATION_SERVER_NAME
     if (supportsHttp) {
       return [
         {
           type: 'http',
-          name: LOCAL_AGENT_AUTOMATION_SERVER_NAME,
+          name,
           url: this.browserLease.url,
           headers: [{ name: 'Authorization', value: `Bearer ${this.browserLease.token}` }]
         }
@@ -1418,7 +1426,7 @@ export class AcpConnection extends LocalConnection {
     }
     return [
       {
-        name: LOCAL_AGENT_AUTOMATION_SERVER_NAME,
+        name,
         ...buildStdioHttpMcpShimConfig(this.browserLease.url, this.browserLease.token)
       }
     ]
