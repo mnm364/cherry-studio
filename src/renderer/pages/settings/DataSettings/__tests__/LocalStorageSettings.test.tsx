@@ -649,4 +649,32 @@ describe('LocalStorageSettings', () => {
       overviewSection.querySelector('[title="settings.data.clear_cache.options.normal_cache.title: 200 B"]')
     ).not.toBeNull()
   })
+
+  it('merges renderer-only legacy browser bytes into the overview legacy_v1 inspection', async () => {
+    const legacyValue = 'legacy'
+    localStorage.setItem('persist:cherry-studio', legacyValue)
+    const browserBytes = new TextEncoder().encode('persist:cherry-studio').byteLength + legacyValue.length
+    const previousImpl = requestMock.getMockImplementation()!
+    requestMock.mockImplementation((route: string, input?: unknown) => {
+      if (route === 'app.local_storage.inspect_overview') {
+        return Promise.resolve({
+          ...mockOverview,
+          cacheGroups: [
+            { group: 'normal_cache', size: { bytes: 200, accuracy: 'estimated', completeness: 'complete' } },
+            { group: 'site_data', size: { bytes: 0, accuracy: 'estimated', completeness: 'complete' } },
+            { group: 'orphaned_data', size: { bytes: 0, accuracy: 'exact', completeness: 'complete' } },
+            { group: 'logs', size: { bytes: 0, accuracy: 'exact', completeness: 'complete' } },
+            { group: 'legacy_v1', size: { bytes: 100, accuracy: 'estimated', completeness: 'complete' } }
+          ]
+        })
+      }
+      return previousImpl(route, input)
+    })
+
+    render(<LocalStorageSettings />)
+    await waitFor(() => {
+      const legacyRow = screen.getByTestId('local-storage-cache-legacy_v1')
+      expect(legacyRow.textContent).toContain(`${100 + browserBytes} B`)
+    })
+  })
 })

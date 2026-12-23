@@ -176,9 +176,9 @@ export async function measurePaths(
   const uniqueTargets = new Map<string, (typeof targets)[number]>()
   for (const target of targets) {
     const resolvedPath = path.resolve(target.path)
-    const stats = await fs.lstat(resolvedPath).catch(() => null)
-    const dedupeKey =
-      stats && !stats.isSymbolicLink() ? await fs.realpath(resolvedPath).catch(() => resolvedPath) : resolvedPath
+    // Probe symlinks via readlink so the sizing pass stays the only lstat caller.
+    const isSymlink = (await fs.readlink(resolvedPath).catch(() => null)) !== null
+    const dedupeKey = isSymlink ? resolvedPath : await fs.realpath(resolvedPath).catch(() => resolvedPath)
     if (!uniqueTargets.has(dedupeKey)) {
       uniqueTargets.set(dedupeKey, target)
     }

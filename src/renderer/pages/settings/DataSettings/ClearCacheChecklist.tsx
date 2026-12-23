@@ -20,6 +20,7 @@ const logger = loggerService.withContext('ClearCacheChecklist')
 export interface CleanupOptionState {
   loading: boolean
   inspection?: CacheCleanupGroupInspection
+  legacyBrowserSize?: CacheCleanupSizeSnapshot
 }
 
 export const CLEANUP_OPTIONS = [
@@ -55,7 +56,7 @@ export const CLEANUP_OPTIONS = [
   }
 ] as const
 
-function mergeLegacySizes(
+export function mergeLegacySizes(
   mainInspection: CacheCleanupGroupInspection,
   browserSize: CacheCleanupSizeSnapshot
 ): CacheCleanupGroupInspection {
@@ -85,11 +86,16 @@ function getVisibleCleanupGroups(): CacheCleanupGroup[] {
   return CACHE_CLEANUP_GROUPS.filter((group) => group !== 'legacy_v1' || hasLegacyV1Marker())
 }
 
+interface CleanupGroupInspectionResult {
+  inspection: CacheCleanupGroupInspection
+  legacyBrowserSize?: CacheCleanupSizeSnapshot
+}
+
 async function inspectCleanupGroup(
   group: CacheCleanupGroup,
   signal: AbortSignal,
   legacyMarker: boolean
-): Promise<CacheCleanupGroupInspection> {
+): Promise<CleanupGroupInspectionResult> {
   try {
     signal.throwIfAborted()
     const response = await ipcApi.request('app.cache_cleanup.inspect', { groups: [group] })
@@ -97,19 +103,23 @@ async function inspectCleanupGroup(
     let inspection = response.results[0]
     if (!inspection) throw new Error(`Missing cache cleanup inspection for ${group}`)
 
+    let legacyBrowserSize: CacheCleanupSizeSnapshot | undefined
     if (group === 'legacy_v1' && (legacyMarker || (inspection.size.bytes ?? 0) > 0)) {
-      inspection = mergeLegacySizes(inspection, await inspectLegacyV1BrowserData(signal))
+      legacyBrowserSize = await inspectLegacyV1BrowserData(signal)
+      inspection = mergeLegacySizes(inspection, legacyBrowserSize)
     }
-    return inspection
+    return { inspection, legacyBrowserSize }
   } catch (error) {
     if (signal.aborted) throw error
     logger.warn('Failed to inspect cache cleanup group', { group, error })
     return {
-      group,
-      size: {
-        bytes: null,
-        accuracy: 'unavailable',
-        completeness: 'partial'
+      inspection: {
+        group,
+        size: {
+          bytes: null,
+          accuracy: 'unavailable',
+          completeness: 'partial'
+        }
       }
     }
   }
@@ -160,14 +170,21 @@ export function useCacheCleanupChecklist({
     await Promise.all(
       CACHE_CLEANUP_GROUPS.map(async (group) => {
         try {
-          const inspection = await inspectCleanupGroup(group, abortController.signal, legacyMarker)
+          const { inspection, legacyBrowserSize } = await inspectCleanupGroup(
+            group,
+            abortController.signal,
+            legacyMarker
+          )
           if (generation !== inspectionGeneration.current || abortController.signal.aborted) return
           if (group === 'legacy_v1') {
             const showLegacy = legacyMarker || (inspection.size.bytes ?? 0) > 0
             setVisibleGroups(CACHE_CLEANUP_GROUPS.filter((key) => key !== 'legacy_v1' || showLegacy))
             if (!showLegacy) setSelected((current) => new Set([...current].filter((key) => key !== 'legacy_v1')))
           }
-          setOptionStates((current) => ({ ...current, [group]: { loading: false, inspection } }))
+          setOptionStates((current) => ({
+            ...current,
+            [group]: { loading: false, inspection, legacyBrowserSize }
+          }))
         } catch (error) {
           if (!abortController.signal.aborted) {
             logger.warn('Cache cleanup inspection stopped unexpectedly', { group, error })

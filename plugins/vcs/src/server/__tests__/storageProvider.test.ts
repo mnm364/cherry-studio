@@ -360,6 +360,22 @@ describe('createVcsStorageProvider', () => {
       await fs.rm(lockPath, { force: true })
       await fs.rm(stagingDir, { recursive: true, force: true })
     }
+
+    // Case C: sibling lock whose destination basename itself starts with cherry-clone-.
+    const prefixedLockPath = path.join(outerRepo, '.cherry-clone-child.cherry-clone.lock')
+    await fs.writeFile(prefixedLockPath, JSON.stringify({ pid: process.pid }))
+    try {
+      const repos = await provider.listRepos(
+        { workspacePaths: [], environmentPaths: [], environmentParentPaths: [] },
+        ctx
+      )
+      expect(repos[0]).toMatchObject({ hasActiveCloneLock: true, inUse: true })
+      await expect(provider.removeRepo({ path: outerRepo, protectedPaths: [] }, ctx)).rejects.toMatchObject({
+        code: PluginErrorCode.CONFLICT
+      })
+    } finally {
+      await fs.rm(prefixedLockPath, { force: true })
+    }
   })
 
   it('distinguishes initialized submodules without linked worktrees from submodules with retained linked worktrees', async () => {

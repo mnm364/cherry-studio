@@ -434,12 +434,13 @@ async function inspectNestedRepoTree(
       return
     }
     for (const entry of entries) {
-      if (entry.name === '.git' || entry.name.startsWith('.cherry-clone-')) continue
+      if (entry.name === '.git') continue
       const childPath = path.join(dir, entry.name)
       if (entry.name.startsWith('.') && entry.name.endsWith('.cherry-clone.lock')) {
         if (!entry.isDirectory()) lockFiles.push(childPath)
         continue
       }
+      if (entry.name.startsWith('.cherry-clone-')) continue
       if (!entry.isDirectory() || entry.isSymbolicLink()) continue
       if (await hasGitMarker(childPath)) {
         repos.push(childPath)

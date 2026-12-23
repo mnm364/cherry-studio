@@ -64,7 +64,7 @@ import {
 } from '@shared/types/localStorage'
 
 import { useSettingsSearchKeyboard } from '../../settingsSearch/store'
-import { CLEANUP_OPTIONS, useCacheCleanupChecklist } from '../ClearCacheChecklist'
+import { CLEANUP_OPTIONS, mergeLegacySizes, useCacheCleanupChecklist } from '../ClearCacheChecklist'
 import type { LocalStorageSubview } from '../dataPanels'
 import { DataSettingsSelect } from '../DataSettingsSelect'
 import { dataSettingsFirstGroupClassName } from '../dataSettingsStyles'
@@ -231,7 +231,7 @@ export const LocalStorageSettings: React.FC<LocalStorageSettingsProps> = ({ view
 
   const pluginSnapshot = useUiPluginRegistrySnapshot(uiPluginRegistry)
   const settingsSlotEntries = useMemo(() => {
-    void pluginSnapshot.version
+    pluginSnapshot.version
     return uiPluginRegistry.getExtensions(localStorageSettingsSlot)
   }, [pluginSnapshot.version])
 
@@ -495,8 +495,15 @@ export const LocalStorageSettings: React.FC<LocalStorageSettingsProps> = ({ view
     [cacheChecklist.visibleGroups]
   )
   const getEffectiveCacheInspection = useCallback(
-    (group: (typeof CLEANUP_OPTIONS)[number]['group']) =>
-      overviewCacheGroupMap.get(group) ?? cacheChecklist.optionStates[group].inspection,
+    (group: (typeof CLEANUP_OPTIONS)[number]['group']) => {
+      const overviewInspection = overviewCacheGroupMap.get(group)
+      if (group === 'legacy_v1' && overviewInspection) {
+        // The main-process overview cannot see renderer-only legacy browser data.
+        const legacyBrowserSize = cacheChecklist.optionStates[group].legacyBrowserSize
+        return legacyBrowserSize ? mergeLegacySizes(overviewInspection, legacyBrowserSize) : overviewInspection
+      }
+      return overviewInspection ?? cacheChecklist.optionStates[group].inspection
+    },
     [cacheChecklist.optionStates, overviewCacheGroupMap]
   )
   const allCacheLoaded =
