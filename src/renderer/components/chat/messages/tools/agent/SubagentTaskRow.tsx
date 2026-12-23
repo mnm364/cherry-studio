@@ -1,11 +1,15 @@
 import { CheckCircle2, ChevronRight, Circle, CircleStop, Loader2, TriangleAlert } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import type { CanonicalToolCall } from '@cherrystudio/agent-runtime/tools'
+import { type CanonicalToolCall, isPlainRecord, nonEmptyString } from '@cherrystudio/agent-runtime/tools'
 import { Button, Tooltip } from '@cherrystudio/ui'
+import { AssistantAvatarImage, AvatarGlyph } from '@renderer/components/Avatar/AssistantAvatarImage'
+import { useAgents } from '@renderer/hooks/agent/useAgent'
+import { useTextOverflow } from '@renderer/hooks/useTextOverflow'
+import { getAgentAvatarFromConfiguration } from '@renderer/utils/agent'
 import { cn } from '@renderer/utils/style'
+import { deriveCherryIpAvatar } from '@shared/utils/cherryIpAvatar'
 
-import { PlaceholderShimmerText } from '../../blocks/PlaceholderShimmerText'
 import { useOptionalIsAgentToolFlowActive, useOptionalMessageListMeta } from '../../MessageListProvider'
 import type { ToolInput } from '../shared/agentToolTypes'
 import type { ToolStatus } from '../shared/GenericTools'
@@ -22,6 +26,22 @@ export interface SubagentTaskRowProps {
   onOpenFlow: () => void
 }
 
+function SubagentAvatar({ agentId, role, fallback }: { agentId?: string; role?: string; fallback: string }) {
+  const { agents } = useAgents({ includeDisabledLocal: true })
+  const named = !agentId && role ? agents.filter((agent) => agent.name === role) : []
+  const agent = agentId ? agents.find((agent) => agent.id === agentId) : named.length === 1 ? named[0] : undefined
+  const emoji = agent ? getAgentAvatarFromConfiguration(agent.configuration, undefined, agent.id) : fallback
+  return (
+    <AssistantAvatarImage
+      src={agent?.avatarSrc}
+      alt=""
+      size={16}
+      className="rounded-full object-cover"
+      fallback={<AvatarGlyph emoji={emoji} size={16} />}
+    />
+  )
+}
+
 export function SubagentTaskRow({
   toolCallId,
   input,
@@ -33,14 +53,16 @@ export function SubagentTaskRow({
   onOpenFlow
 }: SubagentTaskRowProps) {
   const { t } = useTranslation()
+  const [titleRef, titleOverflows] = useTextOverflow<HTMLSpanElement>(title)
   const isToolFlowActive = useOptionalIsAgentToolFlowActive()
   const listMeta = useOptionalMessageListMeta()
   const isSelected = selected ?? (toolCallId ? (isToolFlowActive?.(toolCallId) ?? false) : false)
-  const requestedModel =
-    (canonicalTool?.kind === 'subagent' ? canonicalTool.model?.trim() : undefined) ||
-    (input && typeof input === 'object' && 'model' in input && typeof input.model === 'string'
-      ? input.model.trim()
-      : '')
+  const args: Record<string, unknown> = isPlainRecord(input) ? input : {}
+  const subagent = canonicalTool?.kind === 'subagent' ? canonicalTool : undefined
+  const agentId = nonEmptyString(args.agentId ?? args.agent_id)
+  const role = nonEmptyString(subagent?.subagentType ?? args.subagent_type)
+  const fallback = deriveCherryIpAvatar(toolCallId || title)
+  const requestedModel = nonEmptyString(subagent?.model) ?? nonEmptyString(args.model)
   const modelBadgeLabel = requestedModel
     ? t('message.tools.subagent.requestedModel', { model: requestedModel })
     : listMeta?.activeModelLabel
@@ -71,7 +93,7 @@ export function SubagentTaskRow({
             : t('message.tools.pending')
 
   return (
-    <Tooltip content={title} delay={600} asChild>
+    <Tooltip content={title} delay={600} isOpen={titleOverflows ? undefined : false} asChild>
       <Button
         variant="ghost"
         aria-pressed={isSelected}
@@ -94,17 +116,27 @@ export function SubagentTaskRow({
           )}>
           <Icon aria-hidden="true" className={cn('size-3.5', working && 'motion-safe:animate-spin')} />
         </span>
-        {subagentBadgeIcon ? (
-          <span className="flex shrink-0 items-center" data-testid="inline-subagent-agent-logo" aria-hidden="true">
-            {subagentBadgeIcon}
-          </span>
-        ) : null}
+        <span aria-hidden="true" className="flex size-4 shrink-0 items-center justify-center">
+          {agentId || role ? (
+            <SubagentAvatar agentId={agentId} role={role} fallback={fallback} />
+          ) : subagentBadgeIcon ? (
+            <span className="flex shrink-0 items-center" data-testid="inline-subagent-agent-logo">
+              {subagentBadgeIcon}
+            </span>
+          ) : (
+            <AvatarGlyph emoji={fallback} size={16} />
+          )}
+        </span>
         {working ? (
-          <PlaceholderShimmerText className="min-w-0 flex-1 truncate text-left text-[13px] font-medium text-muted-foreground">
+          <span
+            ref={titleRef}
+            className="min-w-0 flex-1 truncate text-left text-[13px] font-medium text-muted-foreground">
             {title}
-          </PlaceholderShimmerText>
+          </span>
         ) : (
-          <span className="min-w-0 flex-1 truncate text-left text-[13px] font-medium text-foreground">{title}</span>
+          <span ref={titleRef} className="min-w-0 flex-1 truncate text-left text-[13px] font-medium text-foreground">
+            {title}
+          </span>
         )}
         {modelBadgeLabel && (
           <span

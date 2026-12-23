@@ -1091,7 +1091,7 @@ export class AgentSessionService {
             )
           })()
 
-          const reusableQuery = tx
+          const [reusable] = tx
             .select({
               session: sessionsTable,
               workspace: agentWorkspaceTable
@@ -1120,11 +1120,8 @@ export class AgentSessionService {
               )
             )
             .orderBy(desc(sessionsTable.updatedAt), asc(sessionsTable.id))
-
-          const reusableRows =
-            dto.workspace.type === AGENT_WORKSPACE_TYPE.SYSTEM ? reusableQuery.all() : reusableQuery.limit(1).all()
-
-          const reusable = reusableRows[0]
+            .limit(1)
+            .all()
           if (reusable) {
             const now = Date.now()
             this.advanceLastActivityAtTx(tx, reusable.session.id, now)
@@ -1145,18 +1142,7 @@ export class AgentSessionService {
               .limit(1)
               .all()
             if (!updatedSession.length) throw DataApiErrorFactory.notFound('Session', reusable.session.id)
-            const duplicateDeletion =
-              dto.workspace.type === AGENT_WORKSPACE_TYPE.SYSTEM
-                ? this.cascadeDeleteSessionRowsTx(tx, reusableRows.slice(1))
-                : { deletedIds: [], taskScheduleIds: [], deliveryResults: [], touchedRunReports: false }
-            return {
-              session: rowToSession(updatedSession[0]),
-              created: false,
-              deletedDuplicateSessionIds: duplicateDeletion.deletedIds,
-              taskScheduleIds: duplicateDeletion.taskScheduleIds,
-              deliveryResults: duplicateDeletion.deliveryResults,
-              touchedRunReports: duplicateDeletion.touchedRunReports
-            }
+            return { session: rowToSession(updatedSession[0]), created: false }
           }
 
           this.createTx(tx, reservedId, {
@@ -1182,14 +1168,7 @@ export class AgentSessionService {
             .all()
           if (!created) throw DataApiErrorFactory.notFound('Session', reservedId)
 
-          return {
-            session: rowToSession(created),
-            created: true,
-            deletedDuplicateSessionIds: [],
-            taskScheduleIds: [],
-            deliveryResults: [],
-            touchedRunReports: false
-          }
+          return { session: rowToSession(created), created: true }
         }),
       {
         ...defaultHandlersFor('Session', reservedId),
@@ -1197,23 +1176,12 @@ export class AgentSessionService {
       }
     )
 
-    publishTaskReadModelChanges(result.taskScheduleIds)
-    this.notifyReadModelChange(
-      [...(result.created ? [result.session.id] : []), ...result.deletedDuplicateSessionIds],
-      'membership',
-      undefined,
-      { touchedRunReports: result.touchedRunReports }
-    )
-    getDataService('AgentSessionMessageService').publishDeliveryChanges(result.deliveryResults)
-    if (result.deletedDuplicateSessionIds.length > 0) {
-      evictAgentWorkbenchTabGroups(result.deletedDuplicateSessionIds)
-      pinService.notifyPurged()
-    }
+    this.notifyReadModelChange([result.session.id], result.created ? 'membership' : 'projection')
     return {
       session: result.session,
       created: result.created,
-      deletedDuplicateSessionIds: result.deletedDuplicateSessionIds,
-      deliveryResults: result.deliveryResults
+      deletedDuplicateSessionIds: [],
+      deliveryResults: []
     }
   }
 
