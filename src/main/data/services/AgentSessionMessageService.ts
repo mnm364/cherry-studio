@@ -48,7 +48,11 @@ import { agentSessionMessageFileRefTable } from '@data/db/schemas/fileRelations'
 import { userModelTable } from '@data/db/schemas/userModel'
 import { defaultHandlersFor, type SqliteErrorHandlers, withSqliteErrors } from '@data/db/sqliteErrors'
 import type { DbOrTx } from '@data/db/types'
-import { resolveAgentSessionRunHistory, type RunEditPlan } from '@data/services/agentSessionRunHistory'
+import {
+  resolveAgentSessionRunHistory,
+  type RunEditPlan,
+  type RunHistoryRow
+} from '@data/services/agentSessionRunHistory'
 import {
   agentSessionReadModelEffects,
   agentSessionService,
@@ -145,7 +149,11 @@ import {
 } from '@shared/data/types/uiParts'
 import type { SerializedError } from '@shared/types/error'
 
-import { agentSessionContextService, type RootProjectionCheckpoint } from './AgentSessionContextService'
+import {
+  agentSessionContextService,
+  type RootProjectionCheckpoint,
+  selectBranchContext
+} from './AgentSessionContextService'
 import { AgentSessionEditError } from './AgentSessionEditError'
 import { RuntimeForkAnchorSchema, type RuntimeForkAnchor, type RuntimeForkCheckpoint } from './agentSessionForkContract'
 import { sessionMessageOrdering } from './agentSessionMessageOrder'
@@ -1868,49 +1876,7 @@ export class AgentSessionMessageService {
 
   readRunHistoryTx(tx: DbOrTx, sessionId: string, messageId?: string) {
     const activeHead = getAgentSessionHead(tx, sessionId)
-    // Project only the narrow fields resolveAgentSessionRunHistory inspects (omit searchableText, stats, snapshots, full data/delivery JSON).
-    const metadata = (head: string) =>
-      tx
-        .select({
-          id: sessionMessagesTable.id,
-          parentId: sessionMessagesTable.parentId,
-          role: sessionMessagesTable.role,
-          status: sessionMessagesTable.status,
-          replyId: sessionMessagesTable.replyId,
-          pos: sessionMessagesTable.pos,
-          contextId: sessionMessagesTable.contextId,
-          inputContextId: sessionMessagesTable.inputContextId,
-          nativeInputId: sessionMessagesTable.nativeInputId,
-          hasDelivery: sql<number>`CASE WHEN ${sessionMessagesTable.delivery} IS NOT NULL THEN 1 ELSE 0 END`,
-          nativePlaced: sql<number | null>`json_extract(${sessionMessagesTable.data}, '$.nativePlaced')`,
-          locallyHandled: sql<number | null>`json_extract(${sessionMessagesTable.data}, '$.locallyHandled')`,
-          importedHistory: sql<number | null>`json_extract(${sessionMessagesTable.data}, '$.importedHistory')`
-        })
-        .from(sessionMessagesTable)
-        .where(
-          and(
-            eq(sessionMessagesTable.sessionId, sessionId),
-            inArray(sessionMessagesTable.id, agentSessionPathIds(sessionId, head))
-          )
-        )
-        .all()
-        .map((row) => ({
-          id: row.id,
-          parentId: row.parentId,
-          role: row.role,
-          status: row.status,
-          replyId: row.replyId,
-          pos: row.pos,
-          contextId: row.contextId,
-          inputContextId: row.inputContextId,
-          nativeInputId: row.nativeInputId,
-          delivery: row.hasDelivery ? true : null,
-          data: {
-            nativePlaced: row.nativePlaced ? (true as const) : undefined,
-            locallyHandled: row.locallyHandled ? true : undefined,
-            importedHistory: row.importedHistory ? true : undefined
-          }
-        }))
+    const metadata = (head: string) => this.readRunMetadataTx(tx, sessionId, head)
     let head = activeHead
     let rows = head ? metadata(head) : []
     if (messageId && !rows.some((row) => row.id === messageId)) {
@@ -1922,6 +1888,160 @@ export class AgentSessionMessageService {
     const branchContext = head
       ? agentSessionContextService.resolveBranchContextTx(tx, sessionId, head).branchContext?.row
       : undefined
+    return this.resolveRunHistory(ordered, branchContext, this.checkpointIndexTx(tx, sessionId))
+  }
+
+  readAvailabilityHistoryTx(tx: DbOrTx, sessionId: string, activeHead: string | null, ids: readonly string[]) {
+    const contexts = tx
+      .select()
+      .from(agentSessionContextTable)
+      .where(eq(agentSessionContextTable.sessionId, sessionId))
+      .orderBy(agentSessionContextTable.id)
+      .all()
+    const index = this.checkpointIndexTx(tx, sessionId)
+    const clears = new Set(
+      tx
+        .select({ id: sessionMessagePartsTable.messageId })
+        .from(sessionMessagePartsTable)
+        .where(
+          and(eq(sessionMessagePartsTable.sessionId, sessionId), sql`${sessionMessagePartsTable.type} = 'data-clear'`)
+        )
+        .all()
+        .map((row) => row.id)
+    )
+    const attached = new Set(
+      tx
+        .select({ id: sessionMessagesTable.contextId })
+        .from(sessionMessagesTable)
+        .where(eq(sessionMessagesTable.sessionId, sessionId))
+        .groupBy(sessionMessagesTable.contextId)
+        .all()
+        .map((row) => row.id)
+    )
+
+    const branch = (head: string) => {
+      const ordered = orderAgentSessionPath(this.readRunMetadataTx(tx, sessionId, head), head)
+      const byId = new Map(ordered.map((row) => [row.id, row]))
+      const path = ordered.toReversed().map(({ id, role, contextId, inputContextId }) => ({
+        id,
+        role,
+        contextId,
+        inputContextId,
+        stopHere: role === 'root' || clears.has(id) ? 1 : 0
+      }))
+      const contextAt = (ancestry: typeof path) => {
+        const stop = ancestry.findIndex((row) => row.stopHere)
+        return selectBranchContext(stop < 0 ? ancestry : ancestry.slice(0, stop + 1), contexts, (id) =>
+          attached.has(id)
+        ).contextRow
+      }
+      const history = this.resolveRunHistory(ordered, contextAt(path), index)
+      return { byId, history, path, contextAt }
+    }
+    const active = activeHead ? branch(activeHead) : undefined
+    const branches = new Map<string, ReturnType<typeof branch>>()
+    const selected = new Map<string, ReturnType<typeof branch>>()
+    const otherIds = ids.filter((id) => !active?.byId.has(id))
+    if (otherIds.length) {
+      const existing = tx
+        .select({ id: sessionMessagesTable.id })
+        .from(sessionMessagesTable)
+        .where(
+          and(
+            eq(sessionMessagesTable.sessionId, sessionId),
+            inArray(sessionMessagesTable.id, otherIds),
+            sql`json_extract(${sessionMessagesTable.data}, '$.stagedFollowup') IS NULL`
+          )
+        )
+        .all()
+      for (const { id } of existing) {
+        const tip = this.branchTip(sessionId, id, tx)
+        const resolved = branches.get(tip) ?? branch(tip)
+        branches.set(tip, resolved)
+        selected.set(id, resolved)
+      }
+    }
+    return (messageId: string, excludedIds: readonly string[]) => {
+      const current = selected.get(messageId) ?? active
+      const plan = current?.history.fork(messageId, excludedIds)
+      if (!current || !plan) return
+      // Bindings include earlier segments even though branch selection stops at a clear.
+      const ancestry = current.path.slice(current.path.findIndex((row) => row.id === messageId))
+      const branchContext = current.contextAt(ancestry)
+      const bound = new Set(ancestry.map((row) => row.contextId))
+      if (branchContext) bound.add(branchContext.id)
+      const messages = this.applyForkCheckpoints(
+        plan.messageIds.map((id) => current.byId.get(id)!),
+        branchContext,
+        index
+      ).rows
+      return {
+        messages,
+        contexts: contexts
+          .filter((ctx) => ctx.status !== 'reclaimable' && bound.has(ctx.id))
+          .map(({ id, runtimeKind, durableStoreId, localProviderId, runtimeMeta, nativeThreadId, status }) => ({
+            id,
+            runtimeKind,
+            durableStoreId,
+            localProviderId,
+            runtimeMeta,
+            nativeThreadId,
+            status
+          }))
+      }
+    }
+  }
+
+  private readRunMetadataTx(tx: DbOrTx, sessionId: string, head: string) {
+    // History planning and availability never need message bodies or full delivery envelopes.
+    return tx
+      .select({
+        id: sessionMessagesTable.id,
+        parentId: sessionMessagesTable.parentId,
+        role: sessionMessagesTable.role,
+        status: sessionMessagesTable.status,
+        deliveryStatus: sessionMessagesTable.deliveryStatus,
+        updatedAt: sessionMessagesTable.updatedAt,
+        replyId: sessionMessagesTable.replyId,
+        pos: sessionMessagesTable.pos,
+        contextId: sessionMessagesTable.contextId,
+        inputContextId: sessionMessagesTable.inputContextId,
+        nativeInputId: sessionMessagesTable.nativeInputId,
+        hasDelivery: sql<number>`CASE WHEN ${sessionMessagesTable.delivery} IS NOT NULL THEN 1 ELSE 0 END`,
+        nativePlaced: sql<number | null>`json_extract(${sessionMessagesTable.data}, '$.nativePlaced')`,
+        locallyHandled: sql<number | null>`json_extract(${sessionMessagesTable.data}, '$.locallyHandled')`,
+        importedHistory: sql<number | null>`json_extract(${sessionMessagesTable.data}, '$.importedHistory')`
+      })
+      .from(sessionMessagesTable)
+      .where(
+        and(
+          eq(sessionMessagesTable.sessionId, sessionId),
+          inArray(sessionMessagesTable.id, agentSessionPathIds(sessionId, head))
+        )
+      )
+      .all()
+      .map((row) => ({
+        id: row.id,
+        parentId: row.parentId,
+        role: row.role,
+        status: row.status,
+        deliveryStatus: row.deliveryStatus,
+        updatedAt: row.updatedAt,
+        replyId: row.replyId,
+        pos: row.pos,
+        contextId: row.contextId,
+        inputContextId: row.inputContextId,
+        nativeInputId: row.nativeInputId,
+        delivery: row.hasDelivery ? true : null,
+        data: {
+          nativePlaced: row.nativePlaced ? (true as const) : undefined,
+          locallyHandled: row.locallyHandled ? true : undefined,
+          importedHistory: row.importedHistory ? true : undefined
+        }
+      }))
+  }
+
+  private checkpointIndexTx(tx: DbOrTx, sessionId: string) {
     const sessionCheckpoints = agentSessionContextService.listCheckpointsBySessionTx(tx, sessionId)
     const checkpointByPair = new Map<string, unknown>()
     const statusByContext = new Map<string, string>()
@@ -1929,6 +2049,14 @@ export class AgentSessionMessageService {
       checkpointByPair.set(`${entry.contextId}:${entry.messageId}`, entry.checkpoint)
       statusByContext.set(entry.contextId, entry.contextStatus)
     }
+    return { checkpointByPair, statusByContext }
+  }
+
+  private resolveRunHistory(
+    ordered: RunHistoryRow[],
+    branchContext: AgentSessionContextRow | undefined,
+    { checkpointByPair, statusByContext }: ReturnType<AgentSessionMessageService['checkpointIndexTx']>
+  ) {
     const checkpoints = new Map<string, unknown>()
     const settledCheckpointIds = new Set<string>()
     for (const row of ordered) {
@@ -1959,13 +2087,14 @@ export class AgentSessionMessageService {
     checkpoints: Map<string, unknown>
   } {
     const branchContext = agentSessionContextService.resolveBranchContextTx(tx, sessionId, messageId).branchContext?.row
-    const sessionCheckpoints = agentSessionContextService.listCheckpointsBySessionTx(tx, sessionId)
-    const byPair = new Map<string, unknown>()
-    const statusByContext = new Map<string, string>()
-    for (const entry of sessionCheckpoints) {
-      byPair.set(`${entry.contextId}:${entry.messageId}`, entry.checkpoint)
-      statusByContext.set(entry.contextId, entry.contextStatus)
-    }
+    return this.applyForkCheckpoints(rows, branchContext, this.checkpointIndexTx(tx, sessionId))
+  }
+
+  private applyForkCheckpoints<T extends Pick<RunHistoryRow, 'id' | 'contextId' | 'data'>>(
+    rows: T[],
+    branchContext: AgentSessionContextRow | undefined,
+    { checkpointByPair: byPair, statusByContext }: ReturnType<AgentSessionMessageService['checkpointIndexTx']>
+  ): { rows: Array<T & { forkAnchor?: unknown; checkpointContextId?: string }>; checkpoints: Map<string, unknown> } {
     const checkpoints = new Map<string, unknown>()
     const enriched = rows.map((row) => {
       const contextCheckpoint = branchContext ? byPair.get(`${branchContext.id}:${row.id}`) : undefined
@@ -1980,6 +2109,7 @@ export class AgentSessionMessageService {
             ? (row.contextId ?? undefined)
             : undefined
       const baseRaw = contextCheckpoint ?? tableCheckpoint
+      if (baseRaw === undefined) return row
       const anchor = RuntimeForkAnchorSchema.safeParse(baseRaw)
       const importedCheckpoint = anchor.data?.checkpoint
       const checkpoint =
@@ -1999,9 +2129,9 @@ export class AgentSessionMessageService {
           forkAnchor: resolvedAnchor
         }
       }
-      return checkpointContextId && baseRaw !== undefined
+      return checkpointContextId
         ? (checkpoints.set(row.id, baseRaw), { ...row, checkpointContextId, forkAnchor: baseRaw })
-        : row.contextId === null && baseRaw !== undefined
+        : row.contextId === null
           ? (checkpoints.set(row.id, baseRaw), { ...row, forkAnchor: baseRaw })
           : row
     })

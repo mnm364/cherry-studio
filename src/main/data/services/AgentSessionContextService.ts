@@ -43,6 +43,74 @@ export interface ActivateContextResult {
 
 export type ReclaimableObserver = (contexts: readonly AgentSessionContextRow[]) => void
 
+export function selectBranchContext(
+  pathRows: readonly {
+    id: string
+    role: string
+    contextId: string | null
+    inputContextId: string | null
+    stopHere: number
+  }[],
+  sessionContexts: readonly AgentSessionContextRow[],
+  attached: (id: string) => boolean,
+  preferredKind?: AgentSessionContextRuntimeKind
+) {
+  const hasVisibleHistory = pathRows.some(
+    (row) => row.stopHere === 0 && (row.role === 'user' || row.role === 'assistant')
+  )
+
+  let contextRow: AgentSessionContextRow | undefined
+  if (pathRows.length > 0) {
+    const byId = new Map(sessionContexts.map((row) => [row.id, row]))
+    const rank = (ctx: AgentSessionContextRow) =>
+      (preferredKind && ctx.runtimeKind === preferredKind ? 0 : 2) + (ctx.status === 'active' ? 0 : 1)
+    const compareCandidates = (a: AgentSessionContextRow, b: AgentSessionContextRow) =>
+      rank(a) - rank(b) || b.createdAt - a.createdAt || b.id.localeCompare(a.id)
+    const handoffByMessageId = new Map<string, AgentSessionContextRow[]>()
+    for (const ctx of sessionContexts) {
+      if (ctx.parentContextId !== null || ctx.status === 'reclaimable' || ctx.handoffCutoffMessageId === null) {
+        continue
+      }
+      const bucket = handoffByMessageId.get(ctx.handoffCutoffMessageId)
+      if (bucket) bucket.push(ctx)
+      else handoffByMessageId.set(ctx.handoffCutoffMessageId, [ctx])
+    }
+    for (const bucket of handoffByMessageId.values()) bucket.sort(compareCandidates)
+
+    const ordered: AgentSessionContextRow[] = []
+    const seenIds = new Set<string>()
+    const pushCandidate = (candidate: AgentSessionContextRow | undefined) => {
+      if (!candidate || candidate.status === 'reclaimable' || seenIds.has(candidate.id)) return
+      seenIds.add(candidate.id)
+      ordered.push(candidate)
+    }
+    for (const row of pathRows) {
+      for (const ctx of handoffByMessageId.get(row.id) ?? []) pushCandidate(ctx)
+      if (row.contextId) pushCandidate(byId.get(row.contextId))
+      if (row.inputContextId) pushCandidate(byId.get(row.inputContextId))
+    }
+    if (ordered.length === 0) {
+      const unattached = sessionContexts
+        .filter(
+          (ctx) =>
+            ctx.parentContextId === null &&
+            ctx.status !== 'reclaimable' &&
+            ctx.handoffCutoffMessageId === null &&
+            (!hasVisibleHistory || !attached(ctx.id))
+        )
+        .sort(compareCandidates)
+      for (const ctx of unattached) pushCandidate(ctx)
+    }
+    contextRow = ordered[0]
+    if (contextRow?.status === 'pending' && preferredKind && contextRow.runtimeKind !== preferredKind) {
+      const matchingActive = ordered.slice(1).find((c) => c.status === 'active' && c.runtimeKind === preferredKind)
+      if (matchingActive) contextRow = matchingActive
+    }
+  }
+
+  return { contextRow, hasVisibleHistory }
+}
+
 class AgentSessionContextService {
   private reclaimableObserver?: ReclaimableObserver
 
@@ -106,60 +174,12 @@ class AgentSessionContextService {
       ORDER BY depth ASC
     `)
 
-    const hasVisibleHistory = pathRows.some(
-      (row) => row.stopHere === 0 && (row.role === 'user' || row.role === 'assistant')
+    const { contextRow, hasVisibleHistory } = selectBranchContext(
+      pathRows,
+      tx.select().from(contexts).where(eq(contexts.sessionId, sessionId)).all(),
+      (id) => this.latestMessageIdForContextTx(tx, sessionId, id) !== undefined,
+      preferredKind
     )
-
-    let contextRow: AgentSessionContextRow | undefined
-    if (pathRows.length > 0) {
-      const sessionContexts = tx.select().from(contexts).where(eq(contexts.sessionId, sessionId)).all()
-      const byId = new Map(sessionContexts.map((row) => [row.id, row]))
-      const rank = (ctx: AgentSessionContextRow) =>
-        (preferredKind && ctx.runtimeKind === preferredKind ? 0 : 2) + (ctx.status === 'active' ? 0 : 1)
-      const compareCandidates = (a: AgentSessionContextRow, b: AgentSessionContextRow) =>
-        rank(a) - rank(b) || b.createdAt - a.createdAt || b.id.localeCompare(a.id)
-      const handoffByMessageId = new Map<string, AgentSessionContextRow[]>()
-      for (const ctx of sessionContexts) {
-        if (ctx.parentContextId !== null || ctx.status === 'reclaimable' || ctx.handoffCutoffMessageId === null) {
-          continue
-        }
-        const bucket = handoffByMessageId.get(ctx.handoffCutoffMessageId)
-        if (bucket) bucket.push(ctx)
-        else handoffByMessageId.set(ctx.handoffCutoffMessageId, [ctx])
-      }
-      for (const bucket of handoffByMessageId.values()) bucket.sort(compareCandidates)
-
-      const ordered: AgentSessionContextRow[] = []
-      const seenIds = new Set<string>()
-      const pushCandidate = (candidate: AgentSessionContextRow | undefined) => {
-        if (!candidate || candidate.status === 'reclaimable' || seenIds.has(candidate.id)) return
-        seenIds.add(candidate.id)
-        ordered.push(candidate)
-      }
-      for (const row of pathRows) {
-        for (const ctx of handoffByMessageId.get(row.id) ?? []) pushCandidate(ctx)
-        if (row.contextId) pushCandidate(byId.get(row.contextId))
-        if (row.inputContextId) pushCandidate(byId.get(row.inputContextId))
-      }
-      if (ordered.length === 0) {
-        const unattached = sessionContexts
-          .filter(
-            (ctx) =>
-              ctx.parentContextId === null &&
-              ctx.status !== 'reclaimable' &&
-              ctx.handoffCutoffMessageId === null &&
-              (!hasVisibleHistory || this.latestMessageIdForContextTx(tx, sessionId, ctx.id) === undefined)
-          )
-          .sort(compareCandidates)
-        for (const ctx of unattached) pushCandidate(ctx)
-      }
-      contextRow = ordered[0]
-      if (contextRow?.status === 'pending' && preferredKind && contextRow.runtimeKind !== preferredKind) {
-        const matchingActive = ordered.slice(1).find((c) => c.status === 'active' && c.runtimeKind === preferredKind)
-        if (matchingActive) contextRow = matchingActive
-      }
-    }
-
     if (!contextRow) return { branchContext: undefined, hasVisibleHistory }
     const durableStore = contextRow.durableStoreId ? this.durableStoreTx(tx, contextRow.durableStoreId) : undefined
     return {
