@@ -23,6 +23,7 @@ import {
   ConversationRowStatus,
   renderAgentEntityIcon,
   ResourceList,
+  supportsAgentAvatarState,
   useResourceListActions,
   useResourceListRowState
 } from '@renderer/components/chat/resourceList/base'
@@ -228,45 +229,55 @@ const SessionItem = ({
     !shortcutHint && !!taskConversations?.length && (conversationRowStatus === null || conversationRowStatus === 'done')
   const showStreamIndicator = !shortcutHint && !showTaskStatus && conversationRowStatus !== null && !showAttention
   const showPinAction = !rowState.renaming && !!onTogglePin
-  const agentIcon =
-    showAgentAvatar && agent && agentIconType && agentIconType !== 'none'
-      ? renderAgentEntityIcon(agentIconType, agent, defaultModelId, SESSION_AGENT_ICON_SIZE)
-      : undefined
   const showInlineStatus = showStreamIndicator || showAttention
   const showStatusCluster = showInlineStatus || showBackgroundClock
-  const avatarStatus = agentIcon && showStatusCluster ? (showInlineStatus ? conversationRowStatus : 'monitoring') : null
-  const avatarStatusLabel =
-    avatarStatus === 'monitoring'
-      ? t('agent.composer.background_running', { count: backgroundTasks.length })
-      : avatarStatus === 'approval'
-        ? t('agent.toolPermission.pendingBadge')
-        : avatarStatus === 'attention'
-          ? t('agent.session.group.status.needs_you')
-          : avatarStatus === 'pending'
-            ? t('message.tools.status.running')
-            : avatarStatus === 'error'
-              ? t('message.tools.status.error')
-              : avatarStatus === 'done'
-                ? t('message.tools.status.done')
-                : undefined
+  const canAnimateAvatar =
+    showAgentAvatar &&
+    !!agent &&
+    !!agentIconType &&
+    agentIconType !== 'none' &&
+    supportsAgentAvatarState(agentIconType, agent, defaultModelId)
+  const showAvatarStatus = canAnimateAvatar && showStatusCluster
+  const showInlineStatusFallback = !showAvatarStatus && showStatusCluster
+  const avatarCherryState = showAvatarStatus
+    ? conversationRowStatus === 'approval' || conversationRowStatus === 'attention'
+      ? 'paused'
+      : conversationRowStatus === 'pending'
+        ? 'running'
+        : conversationRowStatus === 'error'
+          ? 'error'
+          : conversationRowStatus === 'done'
+            ? 'success'
+            : showBackgroundClock
+              ? 'thinking'
+              : undefined
+    : undefined
+  const avatarStatusLabel = showAvatarStatus
+    ? conversationRowStatus === 'approval'
+      ? t('agent.toolPermission.pendingBadge')
+      : conversationRowStatus === 'attention'
+        ? t('agent.session.group.status.needs_you')
+        : conversationRowStatus === 'pending'
+          ? t('message.tools.status.running')
+          : conversationRowStatus === 'error'
+            ? t('message.tools.status.error')
+            : conversationRowStatus === 'done'
+              ? t('message.tools.status.done')
+              : t('agent.composer.background_running', { count: backgroundTasks.length })
+    : undefined
   const avatarStatusTestId =
-    avatarStatus === 'approval'
+    conversationRowStatus === 'approval'
       ? 'agent-session-awaiting-approval-badge'
-      : avatarStatus === 'monitoring'
-        ? undefined
-        : avatarStatus
-          ? 'agent-session-stream-indicator'
-          : undefined
-  const avatarStatusRingClassName =
-    avatarStatus === 'approval' || avatarStatus === 'attention'
-      ? 'border-warning'
-      : avatarStatus === 'error'
-        ? 'border-error'
-        : avatarStatus === 'pending'
-          ? 'border-muted-foreground/25 border-t-primary motion-safe:animate-spin'
-          : avatarStatus === 'monitoring'
-            ? 'border-dashed border-foreground-tertiary/50'
-            : undefined
+      : conversationRowStatus !== null
+        ? 'agent-session-stream-indicator'
+        : undefined
+  const agentIcon =
+    showAgentAvatar && agent && agentIconType && agentIconType !== 'none'
+      ? renderAgentEntityIcon(agentIconType, agent, defaultModelId, SESSION_AGENT_ICON_SIZE, {
+          cherryState: avatarCherryState,
+          animated: Boolean(avatarCherryState)
+        })
+      : undefined
   const showLeadingSlot = reserveLeadingIconSlot || !!channelIcon
   const isSystemSession = isSystemWorkspaceSession(session)
   const showProjectChip = showProject && !isSystemSession && Boolean(session.workspace?.path)
@@ -509,7 +520,7 @@ const SessionItem = ({
             <Kbd className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-muted-foreground">{shortcutHint}</Kbd>
           )}
 
-          {!rowState.renaming && !agentIcon && showStatusCluster && (
+          {!rowState.renaming && showInlineStatusFallback && (
             <span
               className={cn(
                 'flex shrink-0 items-center justify-end gap-1',
@@ -553,22 +564,9 @@ const SessionItem = ({
                   )}>
                   {agentIcon}
                 </span>
-                {avatarStatus && (
-                  <span
-                    data-testid={avatarStatusTestId}
-                    role="img"
-                    aria-label={avatarStatusLabel}
-                    className={cn(
-                      'pointer-events-none absolute -inset-0.5 rounded-full',
-                      showPinAction && HIDE_FOR_ROW_ACTIONS_CLASS
-                    )}>
-                    {avatarStatusRingClassName && (
-                      <span className={cn('absolute inset-0 rounded-full border-[1.5px]', avatarStatusRingClassName)} />
-                    )}
-                    {avatarStatus === 'done' && (
-                      <span className="absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full bg-success ring-1 ring-background" />
-                    )}
-                    <span className="sr-only">{avatarStatusLabel}</span>
+                {showAvatarStatus && avatarStatusLabel && (
+                  <span data-testid={avatarStatusTestId} role="img" aria-label={avatarStatusLabel} className="sr-only">
+                    {avatarStatusLabel}
                   </span>
                 )}
                 <ResourceList.ItemActions className="absolute top-1/2 left-1/2 m-0 -translate-x-1/2 -translate-y-1/2">

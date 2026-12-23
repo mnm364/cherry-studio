@@ -772,7 +772,7 @@ describe('SessionItem', () => {
           <SessionItem
             session={session}
             sessionMenuActions={sessionMenuActions}
-            agent={{ configuration: { avatar: '🤖' } }}
+            agent={{ configuration: { avatar: 'cherry-ip:sprout' } }}
             agentIconType="emoji"
             showAgentAvatar
             onDelete={vi.fn()}
@@ -784,11 +784,48 @@ describe('SessionItem', () => {
     )
 
     const slot = screen.getByTestId('agent-session-avatar-slot')
+    expect(slot.querySelector('[data-cherry-ip-state="error"]')).not.toBeNull()
     const indicator = within(slot).getByRole('img', { name: 'message.tools.status.error' })
     expect(indicator).toHaveAttribute('data-testid', 'agent-session-stream-indicator')
     expect(indicator).toHaveTextContent('message.tools.status.error')
 
     await user.hover(slot)
     expect(await screen.findByRole('tooltip')).toHaveTextContent('message.tools.status.error')
+  })
+
+  it('keeps the inline status before the avatar when the avatar cannot animate its state', () => {
+    using statusSpy = vi.spyOn(topicStreamStatus, 'useTopicStreamStatus')
+    statusSpy.mockReturnValue({
+      status: 'error',
+      activeExecutions: [],
+      awaitingApprovalAnchors: [],
+      isFulfilled: false,
+      isPending: false,
+      lastCompletedAt: null,
+      markSeen: vi.fn()
+    })
+    const Provider = ResourceList.Provider<AgentSessionEntity>
+    render(
+      <Provider items={[session]} selectedId={session.id}>
+        <SessionHoverPreviewGroup>
+          <SessionItem
+            session={session}
+            sessionMenuActions={sessionMenuActions}
+            agent={{ configuration: { avatar: '🤖' } }}
+            agentIconType="emoji"
+            showAgentAvatar
+            onDelete={vi.fn()}
+            onOpenRenameDialog={vi.fn()}
+            onPress={vi.fn()}
+          />
+        </SessionHoverPreviewGroup>
+      </Provider>
+    )
+
+    const indicator = screen.getByTestId('agent-session-stream-indicator')
+    const slot = screen.getByTestId('agent-session-avatar-slot')
+    expect(indicator).toHaveTextContent('message.tools.status.error')
+    expect(slot.querySelector('[data-cherry-ip-state]')).toBeNull()
+    expect(indicator.compareDocumentPosition(slot) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
   })
 })
