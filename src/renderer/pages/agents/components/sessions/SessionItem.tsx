@@ -232,6 +232,41 @@ const SessionItem = ({
     showAgentAvatar && agent && agentIconType && agentIconType !== 'none'
       ? renderAgentEntityIcon(agentIconType, agent, defaultModelId, SESSION_AGENT_ICON_SIZE)
       : undefined
+  const showInlineStatus = showStreamIndicator || showAttention
+  const showStatusCluster = showInlineStatus || showBackgroundClock
+  const avatarStatus = agentIcon && showStatusCluster ? (showInlineStatus ? conversationRowStatus : 'monitoring') : null
+  const avatarStatusLabel =
+    avatarStatus === 'monitoring'
+      ? t('agent.composer.background_running', { count: backgroundTasks.length })
+      : avatarStatus === 'approval'
+        ? t('agent.toolPermission.pendingBadge')
+        : avatarStatus === 'attention'
+          ? t('agent.session.group.status.needs_you')
+          : avatarStatus === 'pending'
+            ? t('message.tools.status.running')
+            : avatarStatus === 'error'
+              ? t('message.tools.status.error')
+              : avatarStatus === 'done'
+                ? t('message.tools.status.done')
+                : undefined
+  const avatarStatusTestId =
+    avatarStatus === 'approval'
+      ? 'agent-session-awaiting-approval-badge'
+      : avatarStatus === 'monitoring'
+        ? undefined
+        : avatarStatus
+          ? 'agent-session-stream-indicator'
+          : undefined
+  const avatarStatusRingClassName =
+    avatarStatus === 'approval' || avatarStatus === 'attention'
+      ? 'border-warning'
+      : avatarStatus === 'error'
+        ? 'border-error'
+        : avatarStatus === 'pending'
+          ? 'border-muted-foreground/25 border-t-primary motion-safe:animate-spin'
+          : avatarStatus === 'monitoring'
+            ? 'border-dashed border-foreground-tertiary/50'
+            : undefined
   const showLeadingSlot = reserveLeadingIconSlot || !!channelIcon
   const isSystemSession = isSystemWorkspaceSession(session)
   const showProjectChip = showProject && !isSystemSession && Boolean(session.workspace?.path)
@@ -474,7 +509,7 @@ const SessionItem = ({
             <Kbd className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-muted-foreground">{shortcutHint}</Kbd>
           )}
 
-          {!rowState.renaming && (showStreamIndicator || showAttention || showBackgroundClock) && (
+          {!rowState.renaming && !agentIcon && showStatusCluster && (
             <span
               className={cn(
                 'flex shrink-0 items-center justify-end gap-1',
@@ -490,7 +525,7 @@ const SessionItem = ({
                 </Tooltip>
               )}
 
-              {(showStreamIndicator || showAttention) && (
+              {showInlineStatus && (
                 <ConversationRowStatus
                   inline
                   status={conversationRowStatus}
@@ -505,28 +540,65 @@ const SessionItem = ({
           )}
 
           {!rowState.renaming && agentIcon && (
-            <span
-              data-testid="agent-session-agent-icon"
-              aria-hidden="true"
-              className={cn(
-                'pointer-events-none inline-flex size-4 shrink-0 items-center justify-center [&_[data-slot=emoji-icon]]:p-0!',
-                showPinAction && HIDE_FOR_ROW_ACTIONS_CLASS
-              )}>
-              {agentIcon}
-            </span>
+            <Tooltip content={avatarStatusLabel} asChild>
+              <span
+                data-testid="agent-session-avatar-slot"
+                className="relative inline-flex size-4 shrink-0 items-center justify-center">
+                <span
+                  data-testid="agent-session-agent-icon"
+                  aria-hidden="true"
+                  className={cn(
+                    'pointer-events-none inline-flex size-4 shrink-0 items-center justify-center [&_[data-slot=emoji-icon]]:p-0!',
+                    showPinAction && HIDE_FOR_ROW_ACTIONS_CLASS
+                  )}>
+                  {agentIcon}
+                </span>
+                {avatarStatus && (
+                  <span
+                    data-testid={avatarStatusTestId}
+                    role="img"
+                    aria-label={avatarStatusLabel}
+                    className={cn(
+                      'pointer-events-none absolute -inset-0.5 rounded-full',
+                      showPinAction && HIDE_FOR_ROW_ACTIONS_CLASS
+                    )}>
+                    {avatarStatusRingClassName && (
+                      <span className={cn('absolute inset-0 rounded-full border-[1.5px]', avatarStatusRingClassName)} />
+                    )}
+                    {avatarStatus === 'done' && (
+                      <span className="absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full bg-success ring-1 ring-background" />
+                    )}
+                    <span className="sr-only">{avatarStatusLabel}</span>
+                  </span>
+                )}
+                <ResourceList.ItemActions className="absolute top-1/2 left-1/2 m-0 -translate-x-1/2 -translate-y-1/2">
+                  {showPinAction && (
+                    <ResourceList.ItemAction
+                      aria-label={pinned ? t('agent.session.unpin.title') : t('agent.session.pin.title')}
+                      aria-pressed={pinned}
+                      className={cn(pinned && 'text-foreground')}
+                      onClick={handleTogglePinClick}>
+                      <PinIcon size={14} className={cn('size-3.5!', pinned && 'fill-current')} />
+                    </ResourceList.ItemAction>
+                  )}
+                </ResourceList.ItemActions>
+              </span>
+            </Tooltip>
           )}
 
-          <ResourceList.ItemActions>
-            {showPinAction && (
-              <ResourceList.ItemAction
-                aria-label={pinned ? t('agent.session.unpin.title') : t('agent.session.pin.title')}
-                aria-pressed={pinned}
-                className={cn(pinned && 'text-foreground')}
-                onClick={handleTogglePinClick}>
-                <PinIcon size={14} className={cn('size-3.5!', pinned && 'fill-current')} />
-              </ResourceList.ItemAction>
-            )}
-          </ResourceList.ItemActions>
+          {!rowState.renaming && !agentIcon && (
+            <ResourceList.ItemActions>
+              {showPinAction && (
+                <ResourceList.ItemAction
+                  aria-label={pinned ? t('agent.session.unpin.title') : t('agent.session.pin.title')}
+                  aria-pressed={pinned}
+                  className={cn(pinned && 'text-foreground')}
+                  onClick={handleTogglePinClick}>
+                  <PinIcon size={14} className={cn('size-3.5!', pinned && 'fill-current')} />
+                </ResourceList.ItemAction>
+              )}
+            </ResourceList.ItemActions>
+          )}
         </div>
 
         {shouldRenderMetaRow && (

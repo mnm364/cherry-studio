@@ -753,7 +753,8 @@ describe('SessionItem', () => {
     expect(screen.getByTestId('agent-session-agent-icon')).not.toHaveClass('group-hover:hidden')
   })
 
-  it('places the inline stream status before the trailing agent icon so the avatar column stays aligned', () => {
+  it('shows the session status on the agent avatar and exposes details on hover', async () => {
+    const user = userEvent.setup()
     using statusSpy = vi.spyOn(topicStreamStatus, 'useTopicStreamStatus')
     statusSpy.mockReturnValue({
       status: 'error',
@@ -782,9 +783,12 @@ describe('SessionItem', () => {
       </Provider>
     )
 
-    const indicator = screen.getByTestId('agent-session-stream-indicator')
-    const agentIcon = screen.getByTestId('agent-session-agent-icon')
+    const slot = screen.getByTestId('agent-session-avatar-slot')
+    const indicator = within(slot).getByRole('img', { name: 'message.tools.status.error' })
+    expect(indicator).toHaveAttribute('data-testid', 'agent-session-stream-indicator')
     expect(indicator).toHaveTextContent('message.tools.status.error')
-    expect(indicator.compareDocumentPosition(agentIcon) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
+
+    await user.hover(slot)
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('message.tools.status.error')
   })
 })
