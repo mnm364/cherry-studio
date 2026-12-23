@@ -146,14 +146,14 @@ describe('SessionItem', () => {
     )
 
     const { rerender } = render(row())
-    expect(screen.getByRole('img', { name: 'message.tools.status.error' })).toBeInTheDocument()
+    expect(screen.getByText('message.tools.status.error')).toBeInTheDocument()
 
     rerender(row('⌘3'))
     expect(screen.getByText('⌘3')).toBeInTheDocument()
-    expect(screen.queryByRole('img', { name: 'message.tools.status.error' })).not.toBeInTheDocument()
+    expect(screen.queryByText('message.tools.status.error')).not.toBeInTheDocument()
 
     rerender(row())
-    expect(screen.getByRole('img', { name: 'message.tools.status.error' })).toBeInTheDocument()
+    expect(screen.getByText('message.tools.status.error')).toBeInTheDocument()
   })
 
   it("ends a bound conversation's row with its task status, marking it unread, unless the stream needs attention", () => {
@@ -224,7 +224,7 @@ describe('SessionItem', () => {
       markSeen: vi.fn()
     })
     rerender(row())
-    expect(screen.getByRole('img', { name: 'message.tools.status.error' })).toBeInTheDocument()
+    expect(screen.getByText('message.tools.status.error')).toBeInTheDocument()
     expect(screen.queryByTestId('scheduled-task-conversation-status')).not.toBeInTheDocument()
   })
 
@@ -751,5 +751,40 @@ describe('SessionItem', () => {
     )
 
     expect(screen.getByTestId('agent-session-agent-icon')).not.toHaveClass('group-hover:hidden')
+  })
+
+  it('places the inline stream status before the trailing agent icon so the avatar column stays aligned', () => {
+    using statusSpy = vi.spyOn(topicStreamStatus, 'useTopicStreamStatus')
+    statusSpy.mockReturnValue({
+      status: 'error',
+      activeExecutions: [],
+      awaitingApprovalAnchors: [],
+      isFulfilled: false,
+      isPending: false,
+      lastCompletedAt: null,
+      markSeen: vi.fn()
+    })
+    const Provider = ResourceList.Provider<AgentSessionEntity>
+    render(
+      <Provider items={[session]} selectedId={session.id}>
+        <SessionHoverPreviewGroup>
+          <SessionItem
+            session={session}
+            sessionMenuActions={sessionMenuActions}
+            agent={{ configuration: { avatar: '🤖' } }}
+            agentIconType="emoji"
+            showAgentAvatar
+            onDelete={vi.fn()}
+            onOpenRenameDialog={vi.fn()}
+            onPress={vi.fn()}
+          />
+        </SessionHoverPreviewGroup>
+      </Provider>
+    )
+
+    const indicator = screen.getByTestId('agent-session-stream-indicator')
+    const agentIcon = screen.getByTestId('agent-session-agent-icon')
+    expect(indicator).toHaveTextContent('message.tools.status.error')
+    expect(indicator.compareDocumentPosition(agentIcon) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
   })
 })

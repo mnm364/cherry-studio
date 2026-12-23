@@ -474,22 +474,10 @@ const SessionItem = ({
             <Kbd className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-muted-foreground">{shortcutHint}</Kbd>
           )}
 
-          {!rowState.renaming && agentIcon && (
-            <span
-              data-testid="agent-session-agent-icon"
-              aria-hidden="true"
-              className={cn(
-                'pointer-events-none inline-flex size-4 shrink-0 items-center justify-center [&_[data-slot=emoji-icon]]:p-0!',
-                showPinAction && HIDE_FOR_ROW_ACTIONS_CLASS
-              )}>
-              {agentIcon}
-            </span>
-          )}
-
           {!rowState.renaming && (showStreamIndicator || showAttention || showBackgroundClock) && (
             <span
               className={cn(
-                'flex min-w-11 shrink-0 items-center justify-center gap-1',
+                'flex shrink-0 items-center justify-end gap-1',
                 !showBackgroundClock && HIDE_FOR_ROW_ACTIONS_CLASS
               )}>
               {showBackgroundClock && (
@@ -513,6 +501,18 @@ const SessionItem = ({
                   }
                 />
               )}
+            </span>
+          )}
+
+          {!rowState.renaming && agentIcon && (
+            <span
+              data-testid="agent-session-agent-icon"
+              aria-hidden="true"
+              className={cn(
+                'pointer-events-none inline-flex size-4 shrink-0 items-center justify-center [&_[data-slot=emoji-icon]]:p-0!',
+                showPinAction && HIDE_FOR_ROW_ACTIONS_CLASS
+              )}>
+              {agentIcon}
             </span>
           )}
 
