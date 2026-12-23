@@ -55,6 +55,9 @@ const SESSION_AGENT_ICON_SIZE = 16
 const EMPTY_SIDEBAR_BADGE_ENTRIES: readonly RegisteredExtension<AgentSessionSidebarBadgeSlotContribution>[] = []
 const HIDE_FOR_ROW_ACTIONS_CLASS =
   'group-hover:hidden group-has-[[data-slot=hover-card-trigger][data-state=open]]:hidden group-has-[[data-resource-list-item-actions]:focus-within]:hidden group-has-[[data-resource-list-item-actions][data-active=true]]:hidden no-hover:flex!'
+const AVATAR_HOVER_PRIORITY_CLASS = 'group-has-[[data-testid=agent-session-avatar-slot]:hover]:inline-flex!'
+const PIN_YIELD_TO_AVATAR_HOVER_CLASS =
+  'group-has-[[data-testid=agent-session-avatar-slot]:hover]:pointer-events-none! group-has-[[data-testid=agent-session-avatar-slot]:hover]:grid-cols-[0fr]! group-has-[[data-testid=agent-session-avatar-slot]:hover]:opacity-0!'
 
 function getWorkspacePathLabel(workspacePath: string): string {
   const trimmed = workspacePath.replace(/[\\/]+$/, '')
@@ -551,37 +554,48 @@ const SessionItem = ({
           )}
 
           {!rowState.renaming && agentIcon && (
-            <Tooltip content={avatarStatusLabel} asChild>
-              <span
-                data-testid="agent-session-avatar-slot"
-                className="relative inline-flex size-4 shrink-0 items-center justify-center">
+            <>
+              <Tooltip content={avatarStatusLabel} asChild>
                 <span
-                  data-testid="agent-session-agent-icon"
-                  aria-hidden="true"
-                  className={cn(
-                    'pointer-events-none inline-flex size-4 shrink-0 items-center justify-center [&_[data-slot=emoji-icon]]:p-0!',
-                    showPinAction && HIDE_FOR_ROW_ACTIONS_CLASS
-                  )}>
-                  {agentIcon}
-                </span>
-                {showAvatarStatus && avatarStatusLabel && (
-                  <span data-testid={avatarStatusTestId} role="img" aria-label={avatarStatusLabel} className="sr-only">
-                    {avatarStatusLabel}
+                  data-testid="agent-session-avatar-slot"
+                  className="relative inline-flex size-4 shrink-0 items-center justify-center">
+                  <span
+                    data-testid="agent-session-agent-icon"
+                    aria-hidden="true"
+                    className={cn(
+                      'pointer-events-none inline-flex size-4 shrink-0 items-center justify-center [&_[data-slot=emoji-icon]]:p-0!',
+                      showPinAction && HIDE_FOR_ROW_ACTIONS_CLASS,
+                      showPinAction && AVATAR_HOVER_PRIORITY_CLASS
+                    )}>
+                    {agentIcon}
                   </span>
-                )}
-                <ResourceList.ItemActions className="absolute top-1/2 left-1/2 m-0 -translate-x-1/2 -translate-y-1/2">
-                  {showPinAction && (
-                    <ResourceList.ItemAction
-                      aria-label={pinned ? t('agent.session.unpin.title') : t('agent.session.pin.title')}
-                      aria-pressed={pinned}
-                      className={cn(pinned && 'text-foreground')}
-                      onClick={handleTogglePinClick}>
-                      <PinIcon size={14} className={cn('size-3.5!', pinned && 'fill-current')} />
-                    </ResourceList.ItemAction>
+                  {showAvatarStatus && avatarStatusLabel && (
+                    <span
+                      data-testid={avatarStatusTestId}
+                      role="img"
+                      aria-label={avatarStatusLabel}
+                      className="sr-only">
+                      {avatarStatusLabel}
+                    </span>
                   )}
-                </ResourceList.ItemActions>
-              </span>
-            </Tooltip>
+                </span>
+              </Tooltip>
+              <ResourceList.ItemActions
+                className={cn(
+                  'absolute top-1/2 right-[18px] m-0 -translate-y-1/2',
+                  showPinAction && PIN_YIELD_TO_AVATAR_HOVER_CLASS
+                )}>
+                {showPinAction && (
+                  <ResourceList.ItemAction
+                    aria-label={pinned ? t('agent.session.unpin.title') : t('agent.session.pin.title')}
+                    aria-pressed={pinned}
+                    className={cn(pinned && 'text-foreground')}
+                    onClick={handleTogglePinClick}>
+                    <PinIcon size={14} className={cn('size-3.5!', pinned && 'fill-current')} />
+                  </ResourceList.ItemAction>
+                )}
+              </ResourceList.ItemActions>
+            </>
           )}
 
           {!rowState.renaming && !agentIcon && (
